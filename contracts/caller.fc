@@ -1,0 +1,124 @@
+#include "./imports/stdlib.fc";
+
+const op::increase = "op::increase"c;
+const op::get_count = "op::get_count"c;
+const op::get_count_response = "op::get_count_response"c;
+const op::increase_with_callback = "op::increase_with_callback"c;
+
+;; Storage
+;; uint32 id
+;; uint32 stored_counter
+;; address simple_counter_address
+
+global int ctx_id;
+global int ctx_stored_counter;
+global slice ctx_simple_counter_address;
+
+() load_data() impure {
+    var ds = get_data().begin_parse();
+    ctx_id = ds~load_uint(32);
+    ctx_stored_counter = ds~load_uint(32);
+    ctx_simple_counter_address = ds~load_msg_addr();
+    ds.end_parse();
+}
+
+() save_data() impure {
+    set_data(
+        begin_cell()
+            .store_uint(ctx_id, 32)
+            .store_uint(ctx_stored_counter, 32)
+            .store_slice(ctx_simple_counter_address)
+            .end_cell()
+    );
+}
+
+() recv_internal(int my_balance, int msg_value, cell in_msg_full, slice in_msg_body) impure {
+    if (in_msg_body.slice_empty?()) {
+        return ();
+    }
+
+    slice cs = in_msg_full.begin_parse();
+    int flags = cs~load_uint(4);
+    if (flags & 1) {
+        return ();
+    }
+
+    load_data();
+    
+    int op = in_msg_body~load_uint(32);
+    int query_id = in_msg_body~load_uint(64);
+    slice sender_addr = cs~load_msg_addr();
+    if (op == op::increase) {
+        int increase_by = in_msg_body~load_uint(32);
+        
+        ;; Send increase message to SimpleCounter with gas allocation
+        var increase_msg = begin_cell()
+            .store_uint(0x18, 6)
+            .store_slice(ctx_simple_counter_address)
+            .store_coins(0)
+            .store_uint(1, 1 + 4 + 4 + 64 + 32 + 1 + 1)
+            .store_ref(
+            begin_cell()
+                    .store_uint(op::increase, 32)
+                    .store_uint(query_id, 64)
+                    .store_uint(increase_by, 32)
+                    .end_cell()
+        )
+            .end_cell();
+        
+        ;; Send with PAY_GAS_SEPARATELY mode to reserve gas for second message
+        send_raw_message(increase_msg, 64);
+        
+        ;; Immediately send get_count message with remaining gas
+        var get_count_msg = begin_cell()
+            .store_uint(0x18, 6)
+            .store_slice(ctx_simple_counter_address)
+            .store_coins(0)
+            .store_uint(1, 1 + 4 + 4 + 64 + 32 + 1 + 1)
+            .store_ref(
+            begin_cell()
+                    .store_uint(op::get_count, 32)
+                    .store_uint(query_id, 64)
+                    .end_cell()
+        )
+            .end_cell();
+        
+        ;; Send with REMAINING_GAS mode to use remaining gas
+        send_raw_message(get_count_msg, 128);
+        return ();
+    }
+
+    if (op == op::increase_with_callback) {
+        int increase_by = in_msg_body~load_uint(32);
+        
+        var msg = begin_cell()
+            .store_uint(0x18, 6)
+            .store_slice(ctx_simple_counter_address)
+            .store_coins(0)
+            .store_uint(1, 1 + 4 + 4 + 64 + 32 + 1 + 1)
+            .store_ref(
+            begin_cell()
+                    .store_uint(op::increase_with_callback, 32)
+                    .store_uint(query_id, 64)
+                    .store_uint(increase_by, 32)
+                    .end_cell()
+        )
+            .end_cell();
+        
+        send_raw_message(msg, 64);
+        return ();
+    }
+
+    if (op == op::get_count_response) {
+        ctx_stored_counter = in_msg_body~load_uint(32);
+        save_data();
+        return ();
+    }
+
+    throw(0xffff);
+}
+
+int get_stored_counter() method_id {
+    load_data();
+    return ctx_stored_counter;
+}
